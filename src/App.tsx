@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
 import { TableData, HistoryEntry, User, SubscriptionConfig } from './types';
 import { ADMIN_PHONE, buildTelUri, buildUssdCode, formatPhoneDisplay } from './utils/phone';
 import VirtualKeyboard from './components/VirtualKeyboard';
@@ -173,6 +172,7 @@ const App: React.FC = () => {
         type: 'update',
         state: {
           pages,
+          bagsPages,
           title,
           history,
           countNumber,
@@ -186,7 +186,7 @@ const App: React.FC = () => {
         }
       }));
     }
-  }, [pages, title, history, countNumber, clientName, clientMobile, transactionType, unitPrice, decimalHandling, bagPrice, includeBagPrice, token]);
+  }, [pages, bagsPages, title, history, countNumber, clientName, clientMobile, transactionType, unitPrice, decimalHandling, bagPrice, includeBagPrice, token]);
 
   useEffect(() => {
     if (token) {
@@ -199,41 +199,50 @@ const App: React.FC = () => {
       };
 
       socket.onmessage = (event) => {
-        const data = JSON.parse(event.data);
-        if (data.type === 'error') {
-          setPaymentMessage(data.message);
-          if (
-            data.message.includes('Limite') ||
-            data.message.includes('autre appareil') ||
-            data.message.includes('déjà connecté')
-          ) {
-            handleLogout();
+        try {
+          const data = JSON.parse(event.data);
+          if (data.type === 'error') {
+            setPaymentMessage(data.message);
+            if (
+              typeof data.message === 'string' && (
+                data.message.includes('Limite') ||
+                data.message.includes('autre appareil') ||
+                data.message.includes('déjà connecté')
+              )
+            ) {
+              handleLogout();
+            }
+            return;
           }
-          return;
-        }
-        if (data.type === 'user_update') {
-          setUser(data.user);
-          if (isSubscriptionActive(data.user)) {
-            setIsAppLocked(false);
-            setShowDemoPopup(false);
+          if (data.type === 'user_update') {
+            setUser(data.user);
+            if (isSubscriptionActive(data.user)) {
+              setIsAppLocked(false);
+              setShowDemoPopup(false);
+            }
+            return;
           }
-          return;
-        }
-        if (data.type === 'init' || data.type === 'update') {
-          isRemoteUpdate.current = true;
-          const { state } = data;
-          setPages(state.pages);
-          setTitle(state.title);
-          setHistory(state.history);
-          setCountNumber(state.countNumber);
-          setClientName(state.clientName);
-          setClientMobile(state.clientMobile);
-          setTransactionType(state.transactionType);
-          setUnitPrice(state.unitPrice);
-          setDecimalHandling(state.decimalHandling);
-          if (state.bagPrice !== undefined) setBagPrice(state.bagPrice);
-          if (state.includeBagPrice !== undefined) setIncludeBagPrice(state.includeBagPrice);
-          setTimeout(() => { isRemoteUpdate.current = false; }, 100);
+          if ((data.type === 'init' || data.type === 'update') && data.state && typeof data.state === 'object') {
+            isRemoteUpdate.current = true;
+            const { state } = data;
+            if (Array.isArray(state.pages) && state.pages.length > 0) setPages(state.pages);
+            if (Array.isArray(state.bagsPages) && state.bagsPages.length > 0) setBagsPages(state.bagsPages);
+            if (typeof state.title === 'string') setTitle(state.title);
+            if (Array.isArray(state.history)) setHistory(state.history);
+            if (typeof state.countNumber === 'string') setCountNumber(state.countNumber);
+            if (typeof state.clientName === 'string') setClientName(state.clientName);
+            if (typeof state.clientMobile === 'string') setClientMobile(state.clientMobile);
+            if (state.transactionType === 'achat' || state.transactionType === 'vente') setTransactionType(state.transactionType);
+            if (typeof state.unitPrice === 'number') setUnitPrice(state.unitPrice);
+            if (state.decimalHandling === 'all' || state.decimalHandling === 'none' || state.decimalHandling === 'threshold') {
+              setDecimalHandling(state.decimalHandling);
+            }
+            if (typeof state.bagPrice === 'number') setBagPrice(state.bagPrice);
+            if (typeof state.includeBagPrice === 'boolean') setIncludeBagPrice(state.includeBagPrice);
+            setTimeout(() => { isRemoteUpdate.current = false; }, 100);
+          }
+        } catch {
+          // ignore malformed WebSocket payload
         }
       };
 
@@ -251,14 +260,18 @@ const App: React.FC = () => {
 
   useEffect(() => {
     if (token) syncState();
-  }, [pages, title, history, countNumber, clientName, clientMobile, transactionType, unitPrice, decimalHandling, bagPrice, includeBagPrice, token, syncState]);
+  }, [pages, bagsPages, title, history, countNumber, clientName, clientMobile, transactionType, unitPrice, decimalHandling, bagPrice, includeBagPrice, token, syncState]);
 
   useEffect(() => {
-    const savedHistory = localStorage.getItem('count_pro_history');
-    if (savedHistory) setHistory(JSON.parse(savedHistory));
-    
-    const savedTheme = localStorage.getItem('count_pro_theme') as Theme;
-    if (savedTheme) setTheme(savedTheme || 'color');
+    try {
+      const savedHistory = localStorage.getItem('count_pro_history');
+      if (savedHistory) {
+        const parsed = JSON.parse(savedHistory);
+        if (Array.isArray(parsed)) setHistory(parsed);
+      }
+    } catch {
+      // ignore corrupted local history
+    }
   }, []);
 
   useEffect(() => {
@@ -342,9 +355,10 @@ const App: React.FC = () => {
   }, [user]);
 
   const handleCompanyNameBlur = async () => {
-    if (!token || !user) return;
+    const trimmed = companyName.trim();
+    if (!token || !user || !trimmed || trimmed === (user.company_name || '')) return;
     const previousUser = user;
-    setUser({ ...user, company_name: companyName });
+    setUser({ ...user, company_name: trimmed });
 
     try {
       const response = await fetch('/api/user/update-company-name', {
@@ -454,7 +468,7 @@ const App: React.FC = () => {
     const now = new Date();
     const newEntry: HistoryEntry = {
       id: Date.now().toString(),
-      date: now.toLocaleDateString(),
+      date: now.toLocaleDateString('fr-FR'),
       time: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       title: title || 'Sans titre',
       pages: JSON.parse(JSON.stringify(pages)),
@@ -539,30 +553,6 @@ const App: React.FC = () => {
     const value = parseFloat(raw);
     if (isNaN(value)) return;
 
-    setPages(prevPages => {
-      const newPages = [...prevPages];
-      const currentPage = [...newPages[currentIndex]];
-      currentPage[row] = [...currentPage[row]];
-      currentPage[row][col] = value;
-      newPages[currentIndex] = currentPage;
-      return newPages;
-    });
-
-    setBagsPages(prevBagsPages => {
-      const newBagsPages = [...prevBagsPages];
-      // Ensure the page exists
-      if (!newBagsPages[currentIndex]) {
-        newBagsPages[currentIndex] = createEmptyPage();
-      }
-      const currentBagsPage = [...newBagsPages[currentIndex]];
-      currentBagsPage[row] = [...currentBagsPage[row]];
-      currentBagsPage[row][col] = bags;
-      newBagsPages[currentIndex] = currentBagsPage;
-      return newBagsPages;
-    });
-
-    setInputValue('');
-
     let nextRow = row + 1;
     let nextCol = col;
     let nextIndex = currentIndex;
@@ -576,16 +566,40 @@ const App: React.FC = () => {
       nextCol = 0;
       nextRow = 0;
       nextIndex = currentIndex + 1;
-      if (pages.length <= nextIndex) {
-        setPages(prev => [...prev, createEmptyPage()]);
-        setBagsPages(prev => [...prev, createEmptyPage()]);
-      }
     }
 
+    setPages(prevPages => {
+      const newPages = [...prevPages];
+      const currentPage = [...newPages[currentIndex]];
+      currentPage[row] = [...currentPage[row]];
+      currentPage[row][col] = value;
+      newPages[currentIndex] = currentPage;
+      while (newPages.length <= nextIndex) {
+        newPages.push(createEmptyPage());
+      }
+      return newPages;
+    });
+
+    setBagsPages(prevBagsPages => {
+      const newBagsPages = [...prevBagsPages];
+      while (newBagsPages.length <= currentIndex) {
+        newBagsPages.push(createEmptyPage());
+      }
+      const currentBagsPage = [...newBagsPages[currentIndex]];
+      currentBagsPage[row] = [...currentBagsPage[row]];
+      currentBagsPage[row][col] = bags;
+      newBagsPages[currentIndex] = currentBagsPage;
+      while (newBagsPages.length <= nextIndex) {
+        newBagsPages.push(createEmptyPage());
+      }
+      return newBagsPages;
+    });
+
+    setInputValue('');
     setRow(nextRow);
     setCol(nextCol);
     setCurrentIndex(nextIndex);
-  }, [inputValue, row, col, currentIndex, pages.length, isLocked, isAppLocked, user]);
+  }, [inputValue, row, col, currentIndex, isLocked, isAppLocked, user]);
 
   const resetAll = () => {
     if (globalTotal === 0 && pages.length === 1 && title === 'Nouveau Comptage') return;
@@ -784,10 +798,6 @@ const App: React.FC = () => {
           history={history}
           onLoadEntry={loadFromHistory}
           onLogout={handleLogout}
-          onPay={() => {
-            setIsDashboardModalOpen(false);
-            setShowDemoPopup(true);
-          }}
           onOpenAdmin={() => {
             setIsDashboardModalOpen(false);
             setIsAdminPageOpen(true);
@@ -1130,7 +1140,7 @@ const App: React.FC = () => {
               </div>
             </div>
           ) : (
-            <div className="flex slider-transition h-full w-full" style={{ transform: `translateX(-${currentIndex * 100}%)` }}>
+            <div className="flex transition-transform duration-300 ease-out h-full w-full" style={{ transform: `translateX(-${currentIndex * 100}%)` }}>
               {pages.map((page, pIdx) => (
                 <div key={pIdx} className="min-w-full h-full flex flex-col p-0.5">
                   <div className={`flex-1 grid grid-cols-5 grid-rows-6 gap-1 p-1 rounded-xl shadow-sm border transition-all duration-300 ${classes.tableBg} ${(isLocked || isAppLocked) ? 'opacity-80' : 'opacity-100'}`}>
@@ -1222,7 +1232,6 @@ const App: React.FC = () => {
           {(!showHistory && !isDescriptionOpen) ? (
             <VirtualKeyboard 
               theme={theme}
-              isLocked={isLocked || isAppLocked}
               onKeyPress={(key) => { 
                 if (isLocked || isAppLocked) {
                   if (!user) setIsAuthModalOpen(true);

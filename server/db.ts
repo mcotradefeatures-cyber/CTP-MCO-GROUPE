@@ -68,7 +68,7 @@ const hasValidSupabaseUrl = (() => {
 })();
 
 const fetchWithTimeout: typeof fetch = (input, init) => {
-  const timeoutSignal = AbortSignal.timeout(4000);
+  const timeoutSignal = AbortSignal.timeout(4500);
   const signal = init?.signal
     ? AbortSignal.any([init.signal, timeoutSignal])
     : timeoutSignal;
@@ -160,7 +160,7 @@ let useSupabase: boolean | null = null;
 let lastSupabaseCheckAt = 0;
 let lastFailureLog = '';
 let readyCheckPromise: Promise<boolean> | null = null;
-const SUPABASE_RETRY_INTERVAL_MS = 10_000;
+const SUPABASE_RETRY_INTERVAL_MS = 60_000;
 
 async function runSupabaseReadinessCheck(): Promise<boolean> {
   if (!supabase) return false;

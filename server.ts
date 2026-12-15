@@ -73,19 +73,23 @@ function pushUserUpdate(user: User) {
   });
 }
 
-function setSessionCookie(res: express.Response, token: string) {
-  const maxAge = 30 * 24 * 60 * 60;
-  res.setHeader(
-    'Set-Cookie',
-    `mco_session=${encodeURIComponent(token)}; Path=/; Max-Age=${maxAge}; HttpOnly; Secure; SameSite=None; Partitioned`
-  );
+function isHttpsRequest(req: express.Request): boolean {
+  return req.secure || req.headers['x-forwarded-proto'] === 'https' || process.env.NODE_ENV === 'production';
 }
 
-function clearSessionCookie(res: express.Response) {
-  res.setHeader(
-    'Set-Cookie',
-    `mco_session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned`
-  );
+function setSessionCookie(req: express.Request, res: express.Response, token: string) {
+  const maxAge = 30 * 24 * 60 * 60;
+  const attrs = isHttpsRequest(req)
+    ? 'HttpOnly; Secure; SameSite=None; Partitioned'
+    : 'HttpOnly; SameSite=Lax';
+  res.setHeader('Set-Cookie', `mco_session=${encodeURIComponent(token)}; Path=/; Max-Age=${maxAge}; ${attrs}`);
+}
+
+function clearSessionCookie(req: express.Request, res: express.Response) {
+  const attrs = isHttpsRequest(req)
+    ? 'HttpOnly; Secure; SameSite=None; Partitioned'
+    : 'HttpOnly; SameSite=Lax';
+  res.setHeader('Set-Cookie', `mco_session=; Path=/; Max-Age=0; ${attrs}`);
 }
 
 function parseCookie(cookieHeader: string | undefined, name: string): string | null {
@@ -537,7 +541,7 @@ app.post('/api/auth/otp/verify', async (req, res) => {
       { expiresIn: '30d' }
     );
 
-    setSessionCookie(res, token);
+    setSessionCookie(req, res, token);
     res.json({ token, user });
   } catch (err: any) {
     console.error('[OTP Verify Error]', err);
@@ -560,7 +564,7 @@ app.get('/api/auth/session', async (req, res) => {
     const decoded = jwt.verify(token, JWT_SECRET) as { userId: string; sessionId?: string };
     const user = await db.findUserById(decoded.userId);
     if (!user || user.is_blacklisted) {
-      clearSessionCookie(res);
+      clearSessionCookie(req, res);
       return res.status(401).json({ error: 'Session invalide' });
     }
 
@@ -570,7 +574,7 @@ app.get('/api/auth/session', async (req, res) => {
       if (expectedSessionId) activeSessionIds.set(user.id, expectedSessionId);
     }
     if (expectedSessionId && decoded.sessionId !== expectedSessionId) {
-      clearSessionCookie(res);
+      clearSessionCookie(req, res);
       return res.status(401).json({ error: 'Ce numéro est connecté sur un autre appareil' });
     }
     if (!expectedSessionId && decoded.sessionId) {
@@ -580,7 +584,7 @@ app.get('/api/auth/session', async (req, res) => {
 
     res.json({ token, user });
   } catch {
-    clearSessionCookie(res);
+    clearSessionCookie(req, res);
     res.status(401).json({ error: 'Session expirée' });
   }
 });
@@ -609,7 +613,7 @@ app.post('/api/auth/logout', async (req, res) => {
   } catch {
     // ignore invalid token on logout
   }
-  clearSessionCookie(res);
+  clearSessionCookie(req, res);
   res.json({ success: true });
 });
 
@@ -1155,7 +1159,9 @@ wss.on('connection', (ws) => {
         });
       }
     } catch {
-      ws.send(JSON.stringify({ type: 'error', message: 'Session WebSocket invalide' }));
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'error', message: 'Session WebSocket invalide' }));
+      }
     }
   });
 
@@ -1172,6 +1178,10 @@ wss.on('connection', (ws) => {
 // ============================================================================
 
 async function startServer() {
+  app.use('/api/*', (_req, res) => {
+    res.status(404).json({ error: 'Route API introuvable' });
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -1185,9 +1195,6 @@ async function startServer() {
   } else {
     const distPath = path.join(__dirname, 'dist');
     const indexHtmlPath = path.join(distPath, 'index.html');
-    app.use('/api/*', (_req, res) => {
-      res.status(404).json({ error: 'Route API introuvable' });
-    });
     app.use(express.static(distPath));
     app.get('*', (_req, res) => {
       if (!fs.existsSync(indexHtmlPath)) {

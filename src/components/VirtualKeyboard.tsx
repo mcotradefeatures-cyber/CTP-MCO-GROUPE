@@ -7,7 +7,6 @@ interface VirtualKeyboardProps {
   onValidate: (bags?: number) => void;
   onShowHistory: () => void;
   theme: 'color' | 'day' | 'night';
-  isLocked: boolean;
   totalBags: number;
 }
 
@@ -17,7 +16,6 @@ const VirtualKeyboard: React.FC<VirtualKeyboardProps> = ({
   onValidate, 
   onShowHistory,
   theme,
-  isLocked,
   totalBags
 }) => {
   const buttonBaseClass = `

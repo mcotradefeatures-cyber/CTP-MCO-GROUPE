@@ -11,7 +11,6 @@ interface DashboardModalProps {
   history: HistoryEntry[];
   onLoadEntry: (entry: HistoryEntry) => void;
   onLogout: () => void;
-  onPay: () => void;
   onOpenAdmin: () => void;
   theme: 'color' | 'day' | 'night';
   currentSubPrice: number;
@@ -37,7 +36,6 @@ const DashboardModal: React.FC<DashboardModalProps> = ({
   const [currentMonth, setCurrentMonth] = useState(new Date());
   const [paymentStep, setPaymentStep] = useState<'idle' | 'method' | 'instructions'>('idle');
   const [paymentMessage, setPaymentMessage] = useState('');
-  const [paymentError, setPaymentError] = useState('');
 
   const mvolaMerchant = subConfig?.mvolaMerchant || '0347685594';
   const mvolaTemplate = subConfig?.mvolaUssdTemplate || '#111*1*2*{merchant}*{amount}*1#';
@@ -45,7 +43,6 @@ const DashboardModal: React.FC<DashboardModalProps> = ({
   const mvolaTelUri = buildTelUri(buildUssdCode(mvolaTemplate, mvolaMerchant, currentSubPrice));
 
   const handleDialPayment = () => {
-    setPaymentError('');
     setPaymentMessage(
       `Paiement MVola lancé depuis votre numéro (${formatPhoneDisplay(user.phone_number)}). Votre abonnement sera activé après réception du SMS.`
     );
@@ -292,7 +289,6 @@ const DashboardModal: React.FC<DashboardModalProps> = ({
                         MVola
                       </a>
                     </div>
-                    {paymentError && <div className="text-[10px] text-red-500 font-bold">{paymentError}</div>}
                   </motion.div>
                 )}
 
