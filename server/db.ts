@@ -3,6 +3,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { v4 as uuidv4 } from 'uuid';
+import WebSocket from 'ws';
 import {
   PaymentSmsLog,
   SubscriptionConfig,
@@ -84,6 +85,9 @@ export const supabase: SupabaseClient | null =
         },
         global: {
           fetch: fetchWithTimeout
+        },
+        realtime: {
+          transport: WebSocket as any
         }
       })
     : null;
