@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { TableData, HistoryEntry, User, SubscriptionConfig } from './types';
-import { ADMIN_PHONE, buildTelUri, buildUssdCode, formatPhoneDisplay } from './utils/phone';
+import { TableData, HistoryEntry, User } from './types';
+import { ADMIN_PHONE, formatPhoneDisplay } from './utils/phone';
 import VirtualKeyboard from './components/VirtualKeyboard';
 import AuthModal from './components/AuthModal';
 import DashboardModal from './components/DashboardModal';
@@ -17,12 +17,10 @@ const createEmptyPage = (): TableData => {
 
 type Theme = 'color' | 'day' | 'night';
 
-function isSubscriptionActive(u: User | null): boolean {
+function isAccountActive(u: User | null): boolean {
   if (!u) return false;
   if (u.role === 'admin' && u.phone_number === ADMIN_PHONE) return true;
-  if (u.is_blacklisted || u.subscription_status !== 'active') return false;
-  if (u.subscription_plan === 'unlimited' || !u.subscription_end_at) return true;
-  return new Date(u.subscription_end_at).getTime() > Date.now();
+  return !u.is_blacklisted;
 }
 
 const App: React.FC = () => {
@@ -59,7 +57,6 @@ const App: React.FC = () => {
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [isDashboardModalOpen, setIsDashboardModalOpen] = useState(false);
   const [isAdminPageOpen, setIsAdminPageOpen] = useState(false);
-  const [showDemoPopup, setShowDemoPopup] = useState(false);
   const [isAppLocked, setIsAppLocked] = useState(true);
   const [splashMode, setSplashMode] = useState<SplashMode | null>('startup');
   const [splashRunKey, setSplashRunKey] = useState(1);
@@ -146,8 +143,8 @@ const App: React.FC = () => {
         setUser(data.user);
         if (data.user.company_name) setCompanyName(data.user.company_name);
 
-        const activeSub = isSubscriptionActive(data.user);
-        setIsAppLocked(!activeSub);
+        const activeAccount = isAccountActive(data.user);
+        setIsAppLocked(!activeAccount);
 
         if (wantsAdminRoute) {
           if (data.user.role === 'admin' && data.user.phone_number === ADMIN_PHONE) {
@@ -155,8 +152,6 @@ const App: React.FC = () => {
           } else {
             setIsDashboardModalOpen(true);
           }
-        } else if (!activeSub) {
-          setShowDemoPopup(true);
         }
       } catch {
         if (active && wantsAdminRoute) setIsAuthModalOpen(true);
@@ -202,12 +197,12 @@ const App: React.FC = () => {
         try {
           const data = JSON.parse(event.data);
           if (data.type === 'error') {
-            setPaymentMessage(data.message);
             if (
               typeof data.message === 'string' && (
                 data.message.includes('Limite') ||
                 data.message.includes('autre appareil') ||
-                data.message.includes('déjà connecté')
+                data.message.includes('déjà connecté') ||
+                data.message.includes('bloqué')
               )
             ) {
               handleLogout();
@@ -216,10 +211,7 @@ const App: React.FC = () => {
           }
           if (data.type === 'user_update') {
             setUser(data.user);
-            if (isSubscriptionActive(data.user)) {
-              setIsAppLocked(false);
-              setShowDemoPopup(false);
-            }
+            setIsAppLocked(!isAccountActive(data.user));
             return;
           }
           if ((data.type === 'init' || data.type === 'update') && data.state && typeof data.state === 'object') {
@@ -285,73 +277,8 @@ const App: React.FC = () => {
     document.body.style.color = theme === 'night' ? '#ffffff' : '#000000';
   }, [theme]);
 
-  const [paymentMessage, setPaymentMessage] = useState('');
-  const [subConfig, setSubConfig] = useState<SubscriptionConfig>({
-    monthly: 2000,
-    yearly: 20000,
-    trialDays: 3,
-    monthlyDays: 30,
-    yearlyDays: 365,
-    mvolaMerchant: '0347685594',
-    mvolaUssdTemplate: '#111*1*2*{merchant}*{amount}*1#'
-  });
-  const [currentSubPrice, setCurrentSubPrice] = useState<number>(2000);
-
   useEffect(() => {
-    fetch('/api/config')
-      .then(res => res.json())
-      .then(data => {
-        if (data.prices) {
-          setSubConfig(data.prices);
-          setCurrentSubPrice(
-            user?.subscription_plan === 'yearly' ? data.prices.yearly : data.prices.monthly
-          );
-        }
-      })
-      .catch(err => console.error('Erreur prix:', err));
-  }, [user?.subscription_plan]);
-
-  const mvolaTelUri = buildTelUri(
-    buildUssdCode(subConfig.mvolaUssdTemplate, subConfig.mvolaMerchant, currentSubPrice)
-  );
-
-  const handleDialPayment = () => {
-    if (!token || !user) return;
-    setPaymentMessage(
-      `Paiement MVola lancé depuis votre numéro (${formatPhoneDisplay(user.phone_number)}). Votre abonnement sera activé dès validation du SMS.`
-    );
-    fetch('/api/payment/initiate', {
-      method: 'POST',
-      keepalive: true,
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${token}`
-      },
-      body: JSON.stringify({
-        operator: 'mvola',
-        plan: user.subscription_plan === 'yearly' ? 'yearly' : 'monthly'
-      })
-    }).catch(() => {});
-  };
-
-  useEffect(() => {
-    const checkLock = () => {
-      if (!user) {
-        setIsAppLocked(true);
-        return;
-      }
-      const active = isSubscriptionActive(user);
-      setIsAppLocked((prev) => {
-        if (!prev && !active) {
-          setShowDemoPopup(true);
-        }
-        return !active;
-      });
-    };
-
-    checkLock();
-    const interval = setInterval(checkLock, 10000);
-    return () => clearInterval(interval);
+    setIsAppLocked(!isAccountActive(user));
   }, [user]);
 
   const handleCompanyNameBlur = async () => {
@@ -383,11 +310,7 @@ const App: React.FC = () => {
     setUser(nextUser);
     if (nextUser.company_name) setCompanyName(nextUser.company_name);
 
-    const active = isSubscriptionActive(nextUser);
-    setIsAppLocked(!active);
-    if (active) {
-      setShowDemoPopup(false);
-    }
+    setIsAppLocked(!isAccountActive(nextUser));
 
     if (
       window.location.pathname === '/admin' &&
@@ -543,7 +466,6 @@ const App: React.FC = () => {
   const addValue = useCallback((bags: number = 0) => {
     if (isLocked || isAppLocked) {
       if (!user) setIsAuthModalOpen(true);
-      else if (isAppLocked) setShowDemoPopup(true);
       return;
     }
 
@@ -794,7 +716,6 @@ const App: React.FC = () => {
           isOpen={isDashboardModalOpen}
           onClose={() => setIsDashboardModalOpen(false)}
           user={user}
-          token={token}
           history={history}
           onLoadEntry={loadFromHistory}
           onLogout={handleLogout}
@@ -803,8 +724,6 @@ const App: React.FC = () => {
             setIsAdminPageOpen(true);
           }}
           theme={theme}
-          currentSubPrice={currentSubPrice}
-          subConfig={subConfig}
           companyName={companyName}
         />
       )}
@@ -817,61 +736,6 @@ const App: React.FC = () => {
           onClose={() => setIsAdminPageOpen(false)} 
           theme={theme} 
         />
-      )}
-
-      {/* SUBSCRIPTION / PAYMENT POPUP */}
-      {showDemoPopup && (
-        <div className="fixed inset-0 z-[200] flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
-          <div className={`w-full max-w-sm p-6 sm:p-8 rounded-3xl shadow-2xl border-2 border-blue-500 text-center relative ${theme === 'night' ? 'bg-[#1a1a1a] text-white' : 'bg-white text-black'}`}>
-            <button 
-              onClick={() => setShowDemoPopup(false)} 
-              className="absolute top-4 right-4 w-8 h-8 flex items-center justify-center rounded-full bg-gray-100 text-black text-xl font-bold active:scale-90 transition-transform"
-            >
-              ×
-            </button>
-            <div className="w-16 h-16 bg-blue-500/20 text-blue-500 rounded-full flex items-center justify-center mx-auto mb-5">
-              <i className="fa-solid fa-circle-info text-3xl"></i>
-            </div>
-            <p className="text-sm font-bold opacity-80 mb-4 leading-relaxed">
-              Abonnement requis : <span className="text-blue-500">{currentSubPrice.toLocaleString()} Ar</span> / mois.
-            </p>
-
-            {user ? (
-              <div className="space-y-4">
-                <div className="text-xs font-bold opacity-70">
-                  Paiement rattaché à votre numéro inscrit :<br />
-                  <span className="text-blue-500 font-black">{formatPhoneDisplay(user.phone_number)}</span>
-                </div>
-
-                <div>
-                  <a
-                    href={mvolaTelUri}
-                    onClick={handleDialPayment}
-                    className="block w-full py-3 rounded-xl border bg-[#ffdd00] text-[#006935] border-[#006935] text-xs font-black active:scale-95 transition-transform"
-                  >
-                    MVola
-                  </a>
-                </div>
-              </div>
-            ) : (
-              <button
-                onClick={() => {
-                  setShowDemoPopup(false);
-                  setIsAuthModalOpen(true);
-                }}
-                className="w-full py-3 rounded-xl bg-blue-500 text-white font-black text-xs uppercase tracking-wider"
-              >
-                Se connecter par numéro mobile (OTP)
-              </button>
-            )}
-
-            {paymentMessage && (
-              <div className="mt-4 p-3 bg-[#006935]/10 text-[#006935] rounded-2xl text-xs font-bold leading-relaxed">
-                {paymentMessage}
-              </div>
-            )}
-          </div>
-        </div>
       )}
 
       <div className="max-w-[500px] mx-auto w-full flex flex-col h-full gap-2 relative">
@@ -915,7 +779,6 @@ const App: React.FC = () => {
                   onClick={() => {
                     if (isAppLocked) {
                       if (!user) setIsAuthModalOpen(true);
-                      else setShowDemoPopup(true);
                       return;
                     }
                     setIsLocked(!isLocked);
@@ -1175,7 +1038,6 @@ const App: React.FC = () => {
                           onClick={() => { 
                             if (isLocked || isAppLocked) {
                               if (!user) setIsAuthModalOpen(true);
-                              else if (isAppLocked) setShowDemoPopup(true);
                               return;
                             }
                             setRow(rIdx); 
@@ -1235,7 +1097,6 @@ const App: React.FC = () => {
               onKeyPress={(key) => { 
                 if (isLocked || isAppLocked) {
                   if (!user) setIsAuthModalOpen(true);
-                  else if (isAppLocked) setShowDemoPopup(true);
                   return;
                 }
                 if (key === '.' && inputValue.includes('.')) return; 

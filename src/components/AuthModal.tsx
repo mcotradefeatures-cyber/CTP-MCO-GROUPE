@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { User } from '../types';
-import { formatPhoneDisplay, isAdminPhone, normalizePhoneNumber } from '../utils/phone';
+import { formatPhoneDisplay, normalizePhoneNumber } from '../utils/phone';
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -22,7 +22,6 @@ const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess, theme
   const [loading, setLoading] = useState(false);
 
   const liveNormalized = normalizePhoneNumber(phoneInput);
-  const isAdmin = isAdminPhone(phoneInput);
 
   useEffect(() => {
     if (cooldown <= 0) return;
@@ -125,8 +124,7 @@ const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess, theme
         credentials: 'include',
         body: JSON.stringify({
           phoneNumber: normalizedPhone,
-          code: cleanCode,
-          subscriptionPlan: isAdmin ? 'unlimited' : 'monthly'
+          code: cleanCode
         })
       });
 

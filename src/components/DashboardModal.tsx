@@ -1,20 +1,17 @@
 import React, { useState, useMemo } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { User, HistoryEntry, SubscriptionConfig } from '../types';
-import { ADMIN_PHONE, buildTelUri, buildUssdCode, formatPhoneDisplay } from '../utils/phone';
+import { User, HistoryEntry } from '../types';
+import { ADMIN_PHONE, formatPhoneDisplay } from '../utils/phone';
 
 interface DashboardModalProps {
   isOpen: boolean;
   onClose: () => void;
   user: User;
-  token: string | null;
   history: HistoryEntry[];
   onLoadEntry: (entry: HistoryEntry) => void;
   onLogout: () => void;
   onOpenAdmin: () => void;
   theme: 'color' | 'day' | 'night';
-  currentSubPrice: number;
-  subConfig?: SubscriptionConfig;
   companyName: string;
 }
 
@@ -22,47 +19,15 @@ const DashboardModal: React.FC<DashboardModalProps> = ({
   isOpen,
   onClose,
   user,
-  token,
   history,
   onLoadEntry,
   onLogout,
   onOpenAdmin,
   theme,
-  currentSubPrice,
-  subConfig,
   companyName
 }) => {
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const [currentMonth, setCurrentMonth] = useState(new Date());
-  const [paymentStep, setPaymentStep] = useState<'idle' | 'method' | 'instructions'>('idle');
-  const [paymentMessage, setPaymentMessage] = useState('');
-
-  const mvolaMerchant = subConfig?.mvolaMerchant || '0347685594';
-  const mvolaTemplate = subConfig?.mvolaUssdTemplate || '#111*1*2*{merchant}*{amount}*1#';
-
-  const mvolaTelUri = buildTelUri(buildUssdCode(mvolaTemplate, mvolaMerchant, currentSubPrice));
-
-  const handleDialPayment = () => {
-    setPaymentMessage(
-      `Paiement MVola lancé depuis votre numéro (${formatPhoneDisplay(user.phone_number)}). Votre abonnement sera activé après réception du SMS.`
-    );
-    setPaymentStep('instructions');
-
-    if (token) {
-      fetch('/api/payment/initiate', {
-        method: 'POST',
-        keepalive: true,
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          operator: 'mvola',
-          plan: user.subscription_plan === 'yearly' ? 'yearly' : 'monthly'
-        })
-      }).catch(() => {});
-    }
-  };
 
   const historyByDate = useMemo(() => {
     const grouped: Record<string, HistoryEntry[]> = {};
@@ -76,18 +41,6 @@ const DashboardModal: React.FC<DashboardModalProps> = ({
   if (!isOpen) return null;
 
   const isAdmin = user.role === 'admin' && user.phone_number === ADMIN_PHONE;
-  const isUnlimited = isAdmin || user.subscription_plan === 'unlimited';
-  const subEndMs = user.subscription_end_at ? new Date(user.subscription_end_at).getTime() : 0;
-  const subStartMs = user.subscription_start_at
-    ? new Date(user.subscription_start_at).getTime()
-    : subEndMs - 30 * 24 * 60 * 60 * 1000;
-
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const subEndDate = new Date(subEndMs);
-  subEndDate.setHours(23, 59, 59, 999);
-  const subStartDate = new Date(subStartMs);
-  subStartDate.setHours(0, 0, 0, 0);
 
   const daysInMonth = (y: number, m: number) => new Date(y, m + 1, 0).getDate();
   const firstDayOfMonth = (y: number, m: number) => new Date(y, m, 1).getDay();
@@ -107,17 +60,6 @@ const DashboardModal: React.FC<DashboardModalProps> = ({
   const isDayWithHistory = (day: number) => {
     const dateStr = `${day.toString().padStart(2, '0')}/${(month + 1).toString().padStart(2, '0')}/${year}`;
     return !!historyByDate[dateStr];
-  };
-
-  const getDayStyle = (day: number) => {
-    if (!subEndMs) return '';
-    const currentDayDate = new Date(year, month, day);
-    if (currentDayDate >= subStartDate && currentDayDate < today) {
-      return 'bg-gray-500/10 text-gray-400';
-    } else if (currentDayDate >= today && currentDayDate <= subEndDate) {
-      return 'bg-blue-500/10 text-blue-400';
-    }
-    return '';
   };
 
   const bgClass = theme === 'night' ? 'bg-[#1a1a1a] text-white' : 'bg-white text-black';
@@ -169,148 +111,29 @@ const DashboardModal: React.FC<DashboardModalProps> = ({
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          {/* LEFT COLUMN: SUBSCRIPTION & ACCOUNT */}
+          {/* LEFT COLUMN: ACCOUNT & SESSION */}
           <div className="space-y-4">
             <div className={`p-4 rounded-2xl border ${cardClass}`}>
-              <div className="flex items-center justify-between">
-                <div>
-                  <div className="text-[9px] font-black uppercase tracking-widest opacity-40 mb-1">
-                    Numéro connecté
-                  </div>
-                  <div className="text-[11px] font-bold opacity-70">
-                    {formatPhoneDisplay(user.phone_number)} ({user.phone_number})
-                  </div>
-                </div>
+              <div className="text-[9px] font-black uppercase tracking-widest opacity-40 mb-1">
+                Numéro connecté
+              </div>
+              <div className="text-[11px] font-bold opacity-70">
+                {formatPhoneDisplay(user.phone_number)} ({user.phone_number})
               </div>
             </div>
 
-            <div className={`p-5 rounded-2xl border ${cardClass} relative overflow-hidden min-h-[175px]`}>
-              <AnimatePresence mode="wait">
-                {paymentStep === 'idle' && (
-                  <motion.div
-                    key="idle"
-                    initial={{ opacity: 0, x: -20 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    exit={{ opacity: 0, x: 20 }}
-                    className="flex flex-col h-full"
-                  >
-                    <div className="flex justify-between items-center mb-3">
-                      <h3 className="text-[10px] font-black uppercase tracking-widest opacity-40">
-                        Abonnement ({user.subscription_plan})
-                      </h3>
-                      {!isUnlimited && (
-                        <button
-                          onClick={() => setPaymentStep('method')}
-                          className="px-3 py-1 rounded-lg bg-[#006935]/15 text-[#006935] font-black text-[9px] uppercase tracking-wider hover:bg-[#006935]/25"
-                        >
-                          Payer MVola
-                        </button>
-                      )}
-                    </div>
-
-                    {isUnlimited ? (
-                      <div className="space-y-2">
-                        <div className="text-2xl font-black text-purple-500">ILLIMITÉ</div>
-                        <div className="text-[10px] font-bold opacity-60">
-                          Accès complet sans expiration.
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="space-y-4">
-                        <div className="flex justify-between items-end">
-                          <div>
-                            <div className="text-[9px] font-bold uppercase opacity-50 mb-1">Temps restant</div>
-                            <div className="text-2xl font-black leading-none">
-                              {subEndMs > Date.now()
-                                ? Math.ceil((subEndMs - Date.now()) / (1000 * 60 * 60 * 24))
-                                : 0}{' '}
-                              <span className="text-xs">Jours</span>
-                            </div>
-                          </div>
-                          <div className="text-right">
-                            <div className="text-[9px] font-bold uppercase opacity-50 mb-1">Date limite</div>
-                            <div className="text-[11px] font-black">
-                              {subEndMs ? new Date(subEndMs).toLocaleDateString('fr-FR') : 'Non activé'}
-                            </div>
-                          </div>
-                        </div>
-
-                        <div className="w-full h-2 bg-black/10 rounded-full overflow-hidden">
-                          <div
-                            className="h-full bg-green-500 transition-all duration-1000"
-                            style={{
-                              width: `${
-                                subEndMs
-                                  ? Math.max(
-                                      0,
-                                      Math.min(100, ((subEndMs - Date.now()) / (30 * 24 * 60 * 60 * 1000)) * 100)
-                                    )
-                                  : 0
-                              }%`
-                            }}
-                          />
-                        </div>
-                      </div>
-                    )}
-                  </motion.div>
-                )}
-
-                {paymentStep === 'method' && (
-                  <motion.div
-                    key="method"
-                    initial={{ opacity: 0, x: -20 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    exit={{ opacity: 0, x: 20 }}
-                    className="space-y-3"
-                  >
-                    <div className="flex justify-between items-center">
-                      <button
-                        onClick={() => setPaymentStep('idle')}
-                        className="text-[10px] font-black uppercase opacity-50 hover:opacity-100"
-                      >
-                        <i className="fa-solid fa-arrow-left mr-1"></i> Retour
-                      </button>
-                      <span className="text-[10px] font-black uppercase opacity-40">
-                        Montant : {currentSubPrice.toLocaleString()} Ar
-                      </span>
-                    </div>
-
-                    <div className="text-[10px] font-bold opacity-70">
-                      Paiement rattaché uniquement à votre numéro :{' '}
-                      <span className="text-blue-500">{formatPhoneDisplay(user.phone_number)}</span>
-                    </div>
-
-                    <div className="pt-1">
-                      <a
-                        href={mvolaTelUri}
-                        onClick={handleDialPayment}
-                        className="block w-full text-center p-3 rounded-xl border bg-[#ffdd00] text-[#006935] border-[#006935] text-xs font-black active:scale-95 transition-transform"
-                      >
-                        MVola
-                      </a>
-                    </div>
-                  </motion.div>
-                )}
-
-                {paymentStep === 'instructions' && (
-                  <motion.div
-                    key="instructions"
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    className="space-y-3"
-                  >
-                    <div className="text-[11px] font-bold leading-relaxed text-green-600">
-                      {paymentMessage}
-                    </div>
-                    <button
-                      onClick={() => setPaymentStep('idle')}
-                      className="text-[10px] font-black uppercase underline opacity-60"
-                    >
-                      Fermer
-                    </button>
-                  </motion.div>
-                )}
-              </AnimatePresence>
+            <div className={`p-5 rounded-2xl border ${cardClass} space-y-2`}>
+              <div className="text-[10px] font-black uppercase tracking-widest opacity-40">
+                Statut du compte
+              </div>
+              <div className="text-lg font-black text-green-500">
+                {user.is_blacklisted ? 'SUSPENDU' : 'ACTIF'}
+              </div>
+              <div className="text-[10px] font-bold opacity-60">
+                {isAdmin
+                  ? 'Compte administrateur principal.'
+                  : 'Accès complet et synchronisation temps réel activés.'}
+              </div>
             </div>
 
             <button
@@ -365,19 +188,16 @@ const DashboardModal: React.FC<DashboardModalProps> = ({
                         if (day === null) return <div key={`empty-${idx}`} />;
                         const hasHistory = isDayWithHistory(day);
                         const dateStr = `${day.toString().padStart(2, '0')}/${(month + 1).toString().padStart(2, '0')}/${year}`;
-                        const dayStyle = getDayStyle(day);
 
                         return (
                           <button
                             key={day}
                             onClick={() => hasHistory && setSelectedDate(dateStr)}
                             className={`aspect-square rounded-lg flex flex-col items-center justify-center relative transition-all ${
-                              hasHistory && !dayStyle
-                                ? 'bg-green-500/10 text-green-600 hover:bg-green-500/20'
-                                : !hasHistory && !dayStyle
-                                  ? 'opacity-40 cursor-default'
-                                  : ''
-                            } ${dayStyle} ${hasHistory ? 'ring-1 ring-green-500/50 hover:opacity-80' : ''}`}
+                              hasHistory
+                                ? 'bg-green-500/10 text-green-600 hover:bg-green-500/20 ring-1 ring-green-500/50 hover:opacity-80'
+                                : 'opacity-40 cursor-default'
+                            }`}
                           >
                             <span className="text-[10px] font-black">{day}</span>
                             {hasHistory && <div className="w-1 h-1 bg-green-500 rounded-full absolute bottom-1" />}

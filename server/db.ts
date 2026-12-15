@@ -3,13 +3,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { v4 as uuidv4 } from 'uuid';
-import {
-  PaymentSmsLog,
-  SubscriptionConfig,
-  SubscriptionPlan,
-  SubscriptionStatus,
-  User
-} from '../src/types';
+import { User } from '../src/types';
 import { ADMIN_PHONE } from '../src/utils/phone';
 
 const __dbDir = path.dirname(fileURLToPath(import.meta.url));
@@ -99,42 +93,16 @@ export interface OtpRecord {
   created_at: string;
 }
 
-export function getMadagascarDateString(date = new Date()): string {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Indian/Antananarivo',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit'
-  }).format(date);
-}
-
 type StoredUser = User & { active_session_id?: string | null };
 
-const DEFAULT_CONFIG: SubscriptionConfig = {
-  monthly: 2000,
-  yearly: 20000,
-  trialDays: 3,
-  monthlyDays: 30,
-  yearlyDays: 365,
-  mvolaMerchant: process.env.MVOLA_MERCHANT_NUMBER?.trim() || '0347685594',
-  mvolaUssdTemplate: '#111*1*2*{merchant}*{amount}*1#'
-};
+const USER_SELECT_COLUMNS =
+  'id, phone_number, company_name, role, is_blacklisted, active_session_id, created_at, updated_at';
 
 // In-memory fallback store used ONLY if Supabase env vars are missing
-// or the new schema (/supabase/schema.sql) has not yet been applied.
+// or the database schema (/supabase/schema.sql) is unreachable.
 const memoryUsers = new Map<string, StoredUser>();
 const memoryOtps: OtpRecord[] = [];
-const memorySmsLogs: PaymentSmsLog[] = [];
 const memoryUserData = new Map<string, any>();
-const memoryConfig: Record<string, string> = {
-  monthly_price: String(DEFAULT_CONFIG.monthly),
-  yearly_price: String(DEFAULT_CONFIG.yearly),
-  trial_days: String(DEFAULT_CONFIG.trialDays),
-  monthly_days: String(DEFAULT_CONFIG.monthlyDays),
-  yearly_days: String(DEFAULT_CONFIG.yearlyDays),
-  mvola_merchant: DEFAULT_CONFIG.mvolaMerchant,
-  mvola_ussd_template: DEFAULT_CONFIG.mvolaUssdTemplate
-};
 
 function createDefaultAdminUser(): StoredUser {
   const now = new Date().toISOString();
@@ -143,10 +111,6 @@ function createDefaultAdminUser(): StoredUser {
     phone_number: ADMIN_PHONE,
     company_name: 'ADMIN MCO',
     role: 'admin',
-    subscription_plan: 'unlimited',
-    subscription_status: 'active',
-    subscription_start_at: now,
-    subscription_end_at: null,
     active_session_id: null,
     is_blacklisted: false,
     created_at: now,
@@ -166,21 +130,19 @@ async function runSupabaseReadinessCheck(): Promise<boolean> {
   if (!supabase) return false;
   lastSupabaseCheckAt = Date.now();
   try {
-    const [uRes, oRes, sRes, cRes, dRes] = await Promise.all([
+    const [uRes, oRes, dRes] = await Promise.all([
       supabase
         .from('users')
-        .select('id, phone_number, role, subscription_plan, subscription_status, active_session_id, is_blacklisted')
+        .select('id, phone_number, role, active_session_id, is_blacklisted')
         .limit(1),
       supabase
         .from('otp_codes')
         .select('id, phone_number, code_hash, expires_at, attempts, max_attempts, consumed_at')
         .limit(1),
-      supabase.from('payment_sms_logs').select('id').limit(1),
-      supabase.from('config').select('key, value').limit(1),
       supabase.from('user_data').select('user_id').limit(1)
     ]);
 
-    const firstErr = uRes.error || oRes.error || sRes.error || cRes.error || dRes.error;
+    const firstErr = uRes.error || oRes.error || dRes.error;
     if (firstErr) {
       const reason = firstErr.message || 'schema unavailable';
       const isNetworkFailure = /fetch failed|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|aborted|timeout/i.test(reason);
@@ -237,17 +199,12 @@ export async function ensureAdminUser(): Promise<void> {
     return;
   }
 
-  const now = new Date().toISOString();
   const { error } = await supabase.from('users').upsert(
     [
       {
         phone_number: ADMIN_PHONE,
         company_name: 'ADMIN MCO',
         role: 'admin',
-        subscription_plan: 'unlimited',
-        subscription_status: 'active',
-        subscription_start_at: now,
-        subscription_end_at: null,
         is_blacklisted: false
       }
     ],
@@ -259,30 +216,17 @@ export async function ensureAdminUser(): Promise<void> {
 }
 
 export function computeEffectiveUser(raw: StoredUser): User {
-  const { active_session_id: _omitted, ...user } = raw;
-  if (user.phone_number === ADMIN_PHONE || user.role === 'admin') {
-    return {
-      ...user,
-      role: 'admin',
-      subscription_plan: 'unlimited',
-      subscription_status: 'active',
-      subscription_end_at: null
-    };
-  }
-
-  if (
-    user.subscription_status === 'active' &&
-    user.subscription_plan !== 'unlimited' &&
-    user.subscription_end_at &&
-    new Date(user.subscription_end_at).getTime() <= Date.now()
-  ) {
-    return {
-      ...user,
-      subscription_status: 'expired'
-    };
-  }
-
-  return user;
+  const { active_session_id: _omitted, ...rest } = raw;
+  const isAdmin = rest.phone_number === ADMIN_PHONE || rest.role === 'admin';
+  return {
+    id: rest.id,
+    phone_number: rest.phone_number,
+    company_name: rest.company_name,
+    role: isAdmin ? 'admin' : 'user',
+    is_blacklisted: isAdmin ? false : Boolean(rest.is_blacklisted),
+    created_at: rest.created_at,
+    updated_at: rest.updated_at
+  };
 }
 
 export const db = {
@@ -302,11 +246,11 @@ export const db = {
     if (await isSupabaseReady() && supabase) {
       const { data, error } = await supabase
         .from('users')
-        .select('*')
+        .select(USER_SELECT_COLUMNS)
         .eq('phone_number', phoneNumber)
         .maybeSingle();
       if (error) throw new Error(error.message);
-      return data ? computeEffectiveUser(data as User) : null;
+      return data ? computeEffectiveUser(data as StoredUser) : null;
     }
     const found = memoryUsers.get(phoneNumber) || null;
     return found ? computeEffectiveUser(found) : null;
@@ -316,11 +260,11 @@ export const db = {
     if (await isSupabaseReady() && supabase) {
       const { data, error } = await supabase
         .from('users')
-        .select('*')
+        .select(USER_SELECT_COLUMNS)
         .eq('id', id)
         .maybeSingle();
       if (error) throw new Error(error.message);
-      return data ? computeEffectiveUser(data as User) : null;
+      return data ? computeEffectiveUser(data as StoredUser) : null;
     }
     for (const u of memoryUsers.values()) {
       if (u.id === id) return computeEffectiveUser(u);
@@ -365,9 +309,8 @@ export const db = {
   async upsertValidatedUser(params: {
     phoneNumber: string;
     companyName?: string;
-    subscriptionPlan?: SubscriptionPlan;
   }): Promise<User> {
-    const { phoneNumber, companyName, subscriptionPlan } = params;
+    const { phoneNumber, companyName } = params;
     const isAdmin = phoneNumber === ADMIN_PHONE;
     const now = new Date().toISOString();
 
@@ -382,49 +325,19 @@ export const db = {
       }
       if (isAdmin) {
         patch.role = 'admin';
-        patch.subscription_plan = 'unlimited';
-        patch.subscription_status = 'active';
-        patch.subscription_end_at = null;
         patch.is_blacklisted = false;
       } else {
         patch.role = 'user';
-        // If user never activated yet and chose a plan, update desired pending plan
-        if (
-          subscriptionPlan &&
-          subscriptionPlan !== 'unlimited' &&
-          (existing.subscription_status === 'pending_payment' || existing.subscription_status === 'inactive')
-        ) {
-          patch.subscription_plan = subscriptionPlan;
-        }
-        // Persist expired status if end date passed
-        if (
-          existing.subscription_plan !== 'unlimited' &&
-          existing.subscription_end_at &&
-          new Date(existing.subscription_end_at).getTime() <= Date.now()
-        ) {
-          patch.subscription_status = 'expired';
-        }
       }
 
       return (await this.updateUser(existing.id, patch)) as User;
     }
-
-    const safePlan: SubscriptionPlan = isAdmin
-      ? 'unlimited'
-      : subscriptionPlan && subscriptionPlan !== 'unlimited'
-        ? subscriptionPlan
-        : 'pending';
-    const safeStatus: SubscriptionStatus = isAdmin ? 'active' : 'pending_payment';
 
     const newUser: StoredUser = {
       id: isAdmin ? '00000000-0000-0000-0000-000000000002' : uuidv4(),
       phone_number: phoneNumber,
       company_name: companyName?.trim() || (isAdmin ? 'ADMIN MCO' : ''),
       role: isAdmin ? 'admin' : 'user',
-      subscription_plan: safePlan,
-      subscription_status: safeStatus,
-      subscription_start_at: isAdmin ? now : null,
-      subscription_end_at: null,
       active_session_id: null,
       is_blacklisted: false,
       created_at: now,
@@ -435,7 +348,7 @@ export const db = {
       const { data, error } = await supabase
         .from('users')
         .insert([newUser])
-        .select()
+        .select(USER_SELECT_COLUMNS)
         .single();
       if (error) throw new Error(error.message);
       return computeEffectiveUser(data as StoredUser);
@@ -452,10 +365,10 @@ export const db = {
         .from('users')
         .update(nextPatch)
         .eq('id', id)
-        .select()
+        .select(USER_SELECT_COLUMNS)
         .maybeSingle();
       if (error) throw new Error(error.message);
-      return data ? computeEffectiveUser(data as User) : null;
+      return data ? computeEffectiveUser(data as StoredUser) : null;
     }
 
     for (const [phone, u] of memoryUsers.entries()) {
@@ -473,10 +386,10 @@ export const db = {
     if (await isSupabaseReady() && supabase) {
       const { data, error } = await supabase
         .from('users')
-        .select('*')
+        .select(USER_SELECT_COLUMNS)
         .order('created_at', { ascending: false });
       if (error) throw new Error(error.message);
-      rows = (data || []).map((u: any) => computeEffectiveUser(u as User));
+      rows = (data || []).map((u: any) => computeEffectiveUser(u as StoredUser));
     } else {
       rows = Array.from(memoryUsers.values())
         .map(computeEffectiveUser)
@@ -500,8 +413,10 @@ export const db = {
       });
     }
 
-    if (statusFilter && statusFilter !== 'all') {
-      rows = rows.filter((u) => u.subscription_status === statusFilter);
+    if (statusFilter === 'active') {
+      rows = rows.filter((u) => !u.is_blacklisted);
+    } else if (statusFilter === 'suspended') {
+      rows = rows.filter((u) => Boolean(u.is_blacklisted));
     }
 
     return rows;
@@ -556,7 +471,6 @@ export const db = {
     };
 
     if (await isSupabaseReady() && supabase) {
-      // Invalidate older unconsumed OTPs for this phone
       await supabase
         .from('otp_codes')
         .update({ consumed_at: new Date().toISOString() })
@@ -607,133 +521,6 @@ export const db = {
     }
     const found = memoryOtps.find((o) => o.id === id);
     if (found) found.consumed_at = now;
-  },
-
-  // SMS Payment Logs & Reconciliation
-  async hasSmsActivationForDay(phoneNumber: string, validationDate: string): Promise<boolean> {
-    if (await isSupabaseReady() && supabase) {
-      const { data, error } = await supabase
-        .from('payment_sms_logs')
-        .select('id')
-        .eq('sender_phone', phoneNumber)
-        .eq('validation_date', validationDate)
-        .eq('status', 'activated')
-        .limit(1)
-        .maybeSingle();
-      if (error) throw new Error(error.message);
-      return !!data;
-    }
-
-    return memorySmsLogs.some(
-      (log) =>
-        log.sender_phone === phoneNumber &&
-        log.validation_date === validationDate &&
-        log.status === 'activated'
-    );
-  },
-
-  async createSmsLog(entry: Omit<PaymentSmsLog, 'id' | 'created_at'>): Promise<PaymentSmsLog> {
-    const log: PaymentSmsLog = {
-      id: uuidv4(),
-      ...entry,
-      created_at: new Date().toISOString()
-    };
-
-    if (await isSupabaseReady() && supabase) {
-      const { data, error } = await supabase
-        .from('payment_sms_logs')
-        .insert([log])
-        .select()
-        .single();
-      if (error) {
-        // Unique index uq_sms_activation_per_day race condition safeguard
-        if (error.code === '23505') {
-          const dupLog: PaymentSmsLog = {
-            ...log,
-            status: 'ignored_duplicate_day',
-            status_reason: 'Doublon détecté sur la même journée (contrainte base de données)'
-          };
-          const { data: fallbackData } = await supabase
-            .from('payment_sms_logs')
-            .insert([dupLog])
-            .select()
-            .single();
-          return (fallbackData as PaymentSmsLog) || dupLog;
-        }
-        throw new Error(error.message);
-      }
-      return data as PaymentSmsLog;
-    }
-
-    memorySmsLogs.unshift(log);
-    return log;
-  },
-
-  async listSmsLogs(limit = 100): Promise<PaymentSmsLog[]> {
-    if (await isSupabaseReady() && supabase) {
-      const { data, error } = await supabase
-        .from('payment_sms_logs')
-        .select('*')
-        .order('created_at', { ascending: false })
-        .limit(limit);
-      if (error) throw new Error(error.message);
-      return (data || []) as PaymentSmsLog[];
-    }
-    return memorySmsLogs.slice(0, limit);
-  },
-
-  // Config
-  async getConfig(): Promise<SubscriptionConfig> {
-    const map: Record<string, string> = { ...memoryConfig };
-    if (await isSupabaseReady() && supabase) {
-      const { data } = await supabase.from('config').select('key, value');
-      if (data) {
-        for (const item of data) {
-          map[item.key] = item.value;
-        }
-      }
-    }
-
-    return {
-      monthly: Number(map.monthly_price) || DEFAULT_CONFIG.monthly,
-      yearly: Number(map.yearly_price) || DEFAULT_CONFIG.yearly,
-      trialDays: Number(map.trial_days) || DEFAULT_CONFIG.trialDays,
-      monthlyDays: Number(map.monthly_days) || DEFAULT_CONFIG.monthlyDays,
-      yearlyDays: Number(map.yearly_days) || DEFAULT_CONFIG.yearlyDays,
-      mvolaMerchant: map.mvola_merchant || DEFAULT_CONFIG.mvolaMerchant,
-      mvolaUssdTemplate: map.mvola_ussd_template || DEFAULT_CONFIG.mvolaUssdTemplate
-    };
-  },
-
-  async updateConfig(partial: Partial<SubscriptionConfig>): Promise<SubscriptionConfig> {
-    const pairs: { key: string; value: string }[] = [];
-    const pushIfValid = (key: string, val?: number) => {
-      if (typeof val === 'number' && Number.isFinite(val) && val >= 0) {
-        pairs.push({ key, value: String(val) });
-        memoryConfig[key] = String(val);
-      }
-    };
-    const pushIfStr = (key: string, val?: string) => {
-      if (typeof val === 'string' && val.trim()) {
-        pairs.push({ key, value: val.trim() });
-        memoryConfig[key] = val.trim();
-      }
-    };
-
-    pushIfValid('monthly_price', partial.monthly);
-    pushIfValid('yearly_price', partial.yearly);
-    pushIfValid('trial_days', partial.trialDays);
-    pushIfValid('monthly_days', partial.monthlyDays);
-    pushIfValid('yearly_days', partial.yearlyDays);
-    pushIfStr('mvola_merchant', partial.mvolaMerchant);
-    pushIfStr('mvola_ussd_template', partial.mvolaUssdTemplate);
-
-    if (pairs.length > 0 && (await isSupabaseReady()) && supabase) {
-      const { error } = await supabase.from('config').upsert(pairs);
-      if (error) throw new Error(error.message);
-    }
-
-    return this.getConfig();
   },
 
   // User synced data

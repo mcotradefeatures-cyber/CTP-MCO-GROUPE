@@ -6,19 +6,9 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { db, getMadagascarDateString } from './server/db';
-import { parsePaymentSms, splitMultipleSms } from './server/smsParser';
-import {
-  ADMIN_PHONE,
-  buildTelUri,
-  buildUssdCode,
-  normalizePhoneNumber
-} from './src/utils/phone';
-import {
-  SubscriptionPlan,
-  SubscriptionStatus,
-  User
-} from './src/types';
+import { db } from './server/db';
+import { ADMIN_PHONE, normalizePhoneNumber } from './src/utils/phone';
+import { User } from './src/types';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -29,10 +19,9 @@ const server = createServer(app);
 const wss = new WebSocketServer({ server });
 
 app.use(express.json({ limit: '1mb' }));
-app.use(express.urlencoded({ extended: false, limit: '1mb' }));
 
 // Disable caching for API and dynamic responses
-app.use((req, res, next) => {
+app.use((_req, res, next) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   res.setHeader('Pragma', 'no-cache');
   res.setHeader('Expires', '0');
@@ -116,13 +105,6 @@ function hashOtp(phoneNumber: string, code: string): string {
 function timingSafeHexEqual(aHex: string, bHex: string): boolean {
   if (aHex.length !== bHex.length) return false;
   return crypto.timingSafeEqual(Buffer.from(aHex, 'hex'), Buffer.from(bHex, 'hex'));
-}
-
-function timingSafeStringEqual(a: string, b: string): boolean {
-  const aBuf = Buffer.from(a, 'utf8');
-  const bBuf = Buffer.from(b, 'utf8');
-  if (aBuf.length !== bBuf.length) return false;
-  return crypto.timingSafeEqual(aBuf, bBuf);
 }
 
 const TRACCAR_CLOUD_SMS_URL = 'https://www.traccar.org/sms/';
@@ -221,7 +203,6 @@ async function postSmsGateway(
       ) {
         throw jsonErr;
       }
-      // Non-JSON 200 OK from custom SMS gateway -> treat as accepted
     }
   }
 }
@@ -250,8 +231,6 @@ async function sendSmsOtp(phoneNumber: string, code: string): Promise<{ sentViaG
     const isPrivate = isPrivateOrLocalHost(parsed.hostname);
     const hasFcmCloudToken = gatewayApiKey.includes(':APA91b');
 
-    // In cloud production (e.g. Railway), a non-loopback private LAN/hotspot IP cannot be reached:
-    // go straight to Traccar Cloud relay if an FCM Cloud token is present.
     if (process.env.NODE_ENV === 'production' && isPrivate && !isLoopback && hasFcmCloudToken) {
       await postSmsGateway(new URL(TRACCAR_CLOUD_SMS_URL), gatewayApiKey, phoneNumber, smsMessage, 10000);
       return { sentViaGateway: true };
@@ -269,7 +248,6 @@ async function sendSmsOtp(phoneNumber: string, code: string): Promise<{ sentViaG
     }
   }
 
-  // No external SMS gateway configured
   if (process.env.NODE_ENV === 'production') {
     throw new Error('Passerelle SMS non configurée (SMS_GATEWAY_URL requis en production)');
   }
@@ -345,7 +323,6 @@ async function requireAdmin(
     if (!user) {
       return res.status(401).json({ error: 'Authentification OTP requise' });
     }
-    // Exclusive Admin Authority strictly bound to OTP-verified +261347685594
     if (user.role !== 'admin' || user.phone_number !== ADMIN_PHONE) {
       return res.status(403).json({
         error: 'Accès refusé : réservé exclusivement au numéro administrateur 0347685594'
@@ -359,25 +336,15 @@ async function requireAdmin(
 }
 
 // ============================================================================
-// HEALTH & PUBLIC CONFIG
+// HEALTH
 // ============================================================================
 
 app.get('/api/ping', (_req, res) => {
   res.json({ status: 'ok', time: Date.now(), storage: db.getStorageMode() });
 });
 
-app.get('/api/config', async (_req, res) => {
-  const prices = await db.getConfig();
-  res.json({
-    prices,
-    merchants: {
-      mvola: prices.mvolaMerchant
-    }
-  });
-});
-
 // ============================================================================
-// MOBILE OTP AUTHENTICATION ROUTES (NO EMAIL)
+// MOBILE OTP AUTHENTICATION ROUTES
 // ============================================================================
 
 app.get('/api/auth/check-phone', async (req, res) => {
@@ -466,7 +433,7 @@ app.post('/api/auth/otp/send', async (req, res) => {
 
 app.post('/api/auth/otp/verify', async (req, res) => {
   try {
-    const { phoneNumber, code, subscriptionPlan } = req.body || {};
+    const { phoneNumber, code } = req.body || {};
     const normalized = normalizePhoneNumber(phoneNumber);
 
     if (!normalized) {
@@ -511,15 +478,7 @@ app.post('/api/auth/otp/verify', async (req, res) => {
 
     await db.consumeOtp(otpRecord.id);
 
-    const allowedPlans: SubscriptionPlan[] = ['pending', 'trial', 'monthly', 'yearly'];
-    const safePlan: SubscriptionPlan = allowedPlans.includes(subscriptionPlan)
-      ? subscriptionPlan
-      : 'pending';
-
-    const user = await db.upsertValidatedUser({
-      phoneNumber: normalized,
-      subscriptionPlan: safePlan
-    });
+    const user = await db.upsertValidatedUser({ phoneNumber: normalized });
 
     if (user.is_blacklisted) {
       return res.status(403).json({ error: 'Votre compte est suspendu / bloqué.' });
@@ -638,248 +597,6 @@ app.post('/api/user/update-company-name', requireAuth, async (req: Authenticated
   }
 });
 
-app.post('/api/user/select-plan', requireAuth, async (req: AuthenticatedRequest, res) => {
-  try {
-    const { subscriptionPlan } = req.body || {};
-    const allowed: SubscriptionPlan[] = ['pending', 'trial', 'monthly', 'yearly'];
-    if (!allowed.includes(subscriptionPlan)) {
-      return res.status(400).json({ error: 'Offre invalide' });
-    }
-    if (req.authUser!.role === 'admin') {
-      return res.json({ user: req.authUser });
-    }
-    const updated = await db.updateUser(req.authUser!.id, {
-      subscription_plan: subscriptionPlan,
-      subscription_status:
-        req.authUser!.subscription_status === 'active' ? 'active' : 'pending_payment'
-    });
-    if (!updated) return res.status(404).json({ error: 'Utilisateur non trouvé' });
-    pushUserUpdate(updated);
-    res.json({ success: true, user: updated });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// ============================================================================
-// DIRECT USSD PAYMENT LINKED TO REGISTERED PHONE NUMBER (NO EXTERNAL PAYMENT API)
-// ============================================================================
-
-app.post('/api/payment/initiate', requireAuth, async (req: AuthenticatedRequest, res) => {
-  try {
-    const user = req.authUser!;
-    const { operator = 'mvola', plan } = req.body || {};
-
-    if (operator !== 'mvola') {
-      return res.status(400).json({ error: 'Opérateur invalide (mvola requis)' });
-    }
-
-    const config = await db.getConfig();
-    const targetPlan: SubscriptionPlan =
-      plan === 'yearly' ? 'yearly' : plan === 'monthly' ? 'monthly' : user.subscription_plan;
-    const amount = targetPlan === 'yearly' ? config.yearly : config.monthly;
-
-    // Update user's selected plan to pending_payment if not already active
-    if (user.role !== 'admin' && user.subscription_status !== 'active') {
-      await db.updateUser(user.id, {
-        subscription_plan: targetPlan === 'pending' ? 'monthly' : targetPlan,
-        subscription_status: 'pending_payment'
-      });
-    }
-
-    const registeredLocalPhone = '0' + user.phone_number.slice(4);
-    const merchantNumber = config.mvolaMerchant;
-    const template = config.mvolaUssdTemplate;
-    const ussdCode = buildUssdCode(template, merchantNumber, amount);
-    const telUri = buildTelUri(ussdCode);
-
-    return res.json({
-      mode: 'ussd',
-      operator: 'mvola',
-      phoneNumber: user.phone_number,
-      merchantNumber,
-      amount,
-      ussdCode,
-      telUri,
-      message: `Composez ${ussdCode} (MVola) uniquement depuis votre numéro inscrit (${registeredLocalPhone}). L'abonnement sera activé dès réception du SMS.`
-    });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message || 'Erreur lors de la préparation USSD' });
-  }
-});
-
-// ============================================================================
-// SMS RECONCILIATION ENGINE (SHARED BY MANUAL ADMIN INGESTION & WEBHOOK)
-// ============================================================================
-
-async function processPaymentSms(rawSms: string, source: 'manual' | 'webhook') {
-  const config = await db.getConfig();
-  const merchantNumbers = [
-    config.mvolaMerchant,
-    ADMIN_PHONE
-  ];
-  const parsed = parsePaymentSms(rawSms, merchantNumbers);
-  const validationDate = getMadagascarDateString();
-
-  // Rule 0: Invalid / unparseable SMS
-  if (!parsed.isValidPayment || !parsed.senderPhone || !parsed.amount) {
-    return db.createSmsLog({
-      raw_sms: rawSms,
-      source,
-      operator: parsed.operator,
-      sender_phone: parsed.senderPhone,
-      amount: parsed.amount,
-      transaction_ref: parsed.transactionRef,
-      validation_date: validationDate,
-      status: 'ignored_invalid_sms',
-      status_reason: parsed.parseError || 'SMS de paiement invalide',
-      matched_user_id: null
-    });
-  }
-
-  // Rule 1: Unregistered phone number -> IGNORE (do NOT create user, do NOT activate)
-  const matchedUser = await db.findUserByPhone(parsed.senderPhone);
-  if (!matchedUser) {
-    return db.createSmsLog({
-      raw_sms: rawSms,
-      source,
-      operator: parsed.operator,
-      sender_phone: parsed.senderPhone,
-      amount: parsed.amount,
-      transaction_ref: parsed.transactionRef,
-      validation_date: validationDate,
-      status: 'ignored_unregistered',
-      status_reason: `Numéro ${parsed.senderPhone} non inscrit dans la base admin`,
-      matched_user_id: null
-    });
-  }
-
-  // Rule 2: Same calendar day duplicate -> IGNORE
-  const alreadyActivatedToday = await db.hasSmsActivationForDay(
-    parsed.senderPhone,
-    validationDate
-  );
-  if (alreadyActivatedToday) {
-    return db.createSmsLog({
-      raw_sms: rawSms,
-      source,
-      operator: parsed.operator,
-      sender_phone: parsed.senderPhone,
-      amount: parsed.amount,
-      transaction_ref: parsed.transactionRef,
-      validation_date: validationDate,
-      status: 'ignored_duplicate_day',
-      status_reason: `Une activation automatique a déjà été enregistrée aujourd'hui (${validationDate}) pour ${parsed.senderPhone}`,
-      matched_user_id: matchedUser.id
-    });
-  }
-
-  // Check minimum amount against config (already loaded above)
-  const minAmount = config.monthly;
-  if (parsed.amount < minAmount) {
-    return db.createSmsLog({
-      raw_sms: rawSms,
-      source,
-      operator: parsed.operator,
-      sender_phone: parsed.senderPhone,
-      amount: parsed.amount,
-      transaction_ref: parsed.transactionRef,
-      validation_date: validationDate,
-      status: 'ignored_invalid_sms',
-      status_reason: `Montant reçu (${parsed.amount} Ar) inférieur au tarif minimum (${minAmount} Ar)`,
-      matched_user_id: matchedUser.id
-    });
-  }
-
-  // Determine plan & duration
-  let targetPlan: SubscriptionPlan = 'monthly';
-  let daysToAdd = config.monthlyDays;
-
-  if (parsed.amount >= config.yearly) {
-    targetPlan = 'yearly';
-    daysToAdd = config.yearlyDays;
-  }
-
-  // Record activation log FIRST (unique index uq_sms_activation_per_day guards against races)
-  const log = await db.createSmsLog({
-    raw_sms: rawSms,
-    source,
-    operator: parsed.operator,
-    sender_phone: parsed.senderPhone,
-    amount: parsed.amount,
-    transaction_ref: parsed.transactionRef,
-    validation_date: validationDate,
-    status: 'activated',
-    status_reason: `Abonnement ${targetPlan} (+${daysToAdd} jours) activé via MVola`,
-    matched_user_id: matchedUser.id
-  });
-
-  if (log.status !== 'activated') {
-    return log;
-  }
-
-  // Rule 3: Activate or extend subscription (unless admin already unlimited)
-  if (matchedUser.role !== 'admin') {
-    const now = Date.now();
-    const currentEnd = matchedUser.subscription_end_at
-      ? new Date(matchedUser.subscription_end_at).getTime()
-      : 0;
-    const baseTime = Math.max(now, currentEnd);
-    const startAt =
-      matchedUser.subscription_status === 'active' && matchedUser.subscription_start_at
-        ? matchedUser.subscription_start_at
-        : new Date(now).toISOString();
-    const endAt = new Date(baseTime + daysToAdd * 24 * 60 * 60 * 1000).toISOString();
-
-    const updatedUser = await db.updateUser(matchedUser.id, {
-      subscription_plan: targetPlan,
-      subscription_status: 'active',
-      subscription_start_at: startAt,
-      subscription_end_at: endAt
-    });
-
-    if (updatedUser) {
-      pushUserUpdate(updatedUser);
-    }
-  }
-
-  return log;
-}
-
-// Secure public webhook for automated SMS gateway / Android forwarder
-app.post('/api/webhooks/sms', async (req, res) => {
-  try {
-    const expectedSecret = process.env.SMS_WEBHOOK_SECRET?.trim();
-    if (!expectedSecret) {
-      return res.status(503).json({
-        error: 'Webhook SMS non configuré (SMS_WEBHOOK_SECRET manquant côté serveur)'
-      });
-    }
-
-    const headerSecret =
-      (req.headers['x-webhook-secret'] as string) ||
-      (req.headers.authorization?.startsWith('Bearer ')
-        ? req.headers.authorization.slice(7).trim()
-        : '');
-
-    if (!headerSecret || !timingSafeStringEqual(headerSecret, expectedSecret)) {
-      return res.status(401).json({ error: 'Signature webhook invalide' });
-    }
-
-    const body = req.body || {};
-    const rawSms = body.text || body.sms || body.message || body.body || body.content || body.msg;
-    if (typeof rawSms !== 'string' || !rawSms.trim()) {
-      return res.status(400).json({ error: 'Champ SMS manquant (text / sms / message / body)' });
-    }
-
-    const result = await processPaymentSms(rawSms, 'webhook');
-    res.json({ success: true, result });
-  } catch (err: any) {
-    console.error('[SMS Webhook Error]', err);
-    res.status(500).json({ error: err.message || 'Erreur traitement webhook SMS' });
-  }
-});
-
 // ============================================================================
 // ADMIN ROUTES (EXCLUSIVELY OTP-AUTHENTICATED +261347685594)
 // ============================================================================
@@ -890,92 +607,6 @@ app.get('/api/admin/users', requireAdmin, async (req, res) => {
     const status = typeof req.query.status === 'string' ? req.query.status : undefined;
     const users = await db.listUsers(search, status);
     res.json(users);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// Unlimited Admin Authority: update plan, status, custom days, unlimited, or suspend
-app.post('/api/admin/users/subscription', requireAdmin, async (req, res) => {
-  try {
-    const {
-      userId,
-      subscriptionPlan,
-      subscriptionStatus,
-      addDays,
-      setDaysFromNow,
-      setUnlimited
-    } = req.body || {};
-
-    if (!userId) return res.status(400).json({ error: 'userId requis' });
-
-    const user = await db.findUserById(userId);
-    if (!user) return res.status(404).json({ error: 'Utilisateur non trouvé' });
-
-    const now = Date.now();
-    const patch: Partial<User> = {};
-
-    const validPlans: SubscriptionPlan[] = ['pending', 'trial', 'monthly', 'yearly', 'unlimited'];
-    const validStatuses: SubscriptionStatus[] = [
-      'inactive',
-      'pending_payment',
-      'active',
-      'expired',
-      'suspended'
-    ];
-
-    if (subscriptionPlan && validPlans.includes(subscriptionPlan)) {
-      patch.subscription_plan = subscriptionPlan;
-    }
-
-    if (subscriptionStatus && validStatuses.includes(subscriptionStatus)) {
-      patch.subscription_status = subscriptionStatus;
-    }
-
-    if (setUnlimited === true || subscriptionPlan === 'unlimited') {
-      patch.subscription_plan = 'unlimited';
-      patch.subscription_status = 'active';
-      patch.subscription_start_at = user.subscription_start_at || new Date(now).toISOString();
-      patch.subscription_end_at = null;
-    } else if (typeof setDaysFromNow === 'number' && Number.isFinite(setDaysFromNow)) {
-      const endMs = now + setDaysFromNow * 24 * 60 * 60 * 1000;
-      patch.subscription_start_at = new Date(now).toISOString();
-      patch.subscription_end_at = new Date(endMs).toISOString();
-      if (!patch.subscription_status) {
-        patch.subscription_status = setDaysFromNow > 0 ? 'active' : 'expired';
-      }
-    } else if (typeof addDays === 'number' && Number.isFinite(addDays) && addDays !== 0) {
-      const currentEnd = user.subscription_end_at
-        ? new Date(user.subscription_end_at).getTime()
-        : 0;
-      const base = Math.max(now, currentEnd);
-      patch.subscription_start_at = user.subscription_start_at || new Date(now).toISOString();
-      patch.subscription_end_at = new Date(base + addDays * 24 * 60 * 60 * 1000).toISOString();
-      if (!patch.subscription_status) {
-        patch.subscription_status = 'active';
-      }
-      if (!patch.subscription_plan && user.subscription_plan === 'pending') {
-        patch.subscription_plan = addDays >= 365 ? 'yearly' : addDays <= 7 ? 'trial' : 'monthly';
-      }
-    }
-
-    if (subscriptionStatus === 'suspended' || subscriptionStatus === 'inactive') {
-      patch.subscription_status = subscriptionStatus;
-    }
-
-    // Protect Admin's own unlimited access
-    if (user.phone_number === ADMIN_PHONE) {
-      patch.role = 'admin';
-      patch.subscription_plan = 'unlimited';
-      patch.subscription_status = 'active';
-      patch.subscription_end_at = null;
-    }
-
-    const updated = await db.updateUser(userId, patch);
-    if (!updated) return res.status(404).json({ error: 'Erreur mise à jour' });
-
-    pushUserUpdate(updated);
-    res.json({ success: true, user: updated });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
@@ -992,8 +623,7 @@ app.post('/api/admin/users/toggle-blacklist', requireAdmin, async (req, res) => 
 
     const newStatus = !user.is_blacklisted;
     const updated = await db.updateUser(userId, {
-      is_blacklisted: newStatus,
-      subscription_status: newStatus ? 'suspended' : user.subscription_status
+      is_blacklisted: newStatus
     });
 
     if (newStatus) {
@@ -1024,69 +654,6 @@ app.post('/api/admin/users/delete', requireAdmin, async (req, res) => {
     res.json({ success: true });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
-  }
-});
-
-app.post('/api/admin/sms/ingest', requireAdmin, async (req, res) => {
-  try {
-    const { smsText, messages } = req.body || {};
-    const list: string[] = Array.isArray(messages)
-      ? messages.map((m) => String(m || '').trim()).filter(Boolean)
-      : splitMultipleSms(String(smsText || ''));
-
-    if (list.length === 0) {
-      return res.status(400).json({ error: 'Aucun SMS à analyser' });
-    }
-
-    const results = [];
-    for (const raw of list) {
-      const log = await processPaymentSms(raw, 'manual');
-      results.push(log);
-    }
-
-    res.json({ success: true, results });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message || 'Erreur traitement SMS' });
-  }
-});
-
-app.get('/api/admin/sms/logs', requireAdmin, async (_req, res) => {
-  try {
-    const logs = await db.listSmsLogs(100);
-    res.json(logs);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.get('/api/admin/config', requireAdmin, async (_req, res) => {
-  const prices = await db.getConfig();
-  res.json({ prices });
-});
-
-app.post('/api/admin/update-config', requireAdmin, async (req, res) => {
-  try {
-    const {
-      monthlyPrice,
-      yearlyPrice,
-      trialDays,
-      monthlyDays,
-      yearlyDays,
-      mvolaMerchant,
-      mvolaUssdTemplate
-    } = req.body || {};
-    const updated = await db.updateConfig({
-      monthly: typeof monthlyPrice === 'number' ? monthlyPrice : undefined,
-      yearly: typeof yearlyPrice === 'number' ? yearlyPrice : undefined,
-      trialDays: typeof trialDays === 'number' ? trialDays : undefined,
-      monthlyDays: typeof monthlyDays === 'number' ? monthlyDays : undefined,
-      yearlyDays: typeof yearlyDays === 'number' ? yearlyDays : undefined,
-      mvolaMerchant: typeof mvolaMerchant === 'string' ? mvolaMerchant : undefined,
-      mvolaUssdTemplate: typeof mvolaUssdTemplate === 'string' ? mvolaUssdTemplate : undefined
-    });
-    res.json({ success: true, prices: updated });
-  } catch (err: any) {
-    res.status(400).json({ error: err.message });
   }
 });
 

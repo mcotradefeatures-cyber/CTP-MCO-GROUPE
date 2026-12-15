@@ -47,18 +47,3 @@ export function isAdminPhone(phone: string | null | undefined): boolean {
   if (!phone) return false;
   return normalizePhoneNumber(phone) === ADMIN_PHONE;
 }
-
-export function buildUssdCode(
-  template: string,
-  merchant: string,
-  amount: number
-): string {
-  return template
-    .replace(/\{merchant\}/g, merchant.trim())
-    .replace(/\{amount\}/g, String(Math.round(amount)));
-}
-
-export function buildTelUri(ussdCode: string): string {
-  // Encode '#' as '%23' so mobile dialers keep the trailing '#' instead of treating it as a URL fragment
-  return `tel:${ussdCode.trim().replace(/#/g, '%23')}`;
-}
