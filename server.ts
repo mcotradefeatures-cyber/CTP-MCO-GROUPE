@@ -358,9 +358,8 @@ async function requireAdmin(
 // HEALTH & PUBLIC CONFIG
 // ============================================================================
 
-app.get('/api/ping', async (_req, res) => {
-  const dbStatus = await db.init();
-  res.json({ status: 'ok', time: Date.now(), storage: dbStatus.storage });
+app.get('/api/ping', (_req, res) => {
+  res.json({ status: 'ok', time: Date.now(), storage: db.getStorageMode() });
 });
 
 app.get('/api/config', async (_req, res) => {
@@ -1173,13 +1172,13 @@ wss.on('connection', (ws) => {
 // ============================================================================
 
 async function startServer() {
-  const dbStatus = await db.init();
-  console.log(`Database mode: ${dbStatus.storage}`);
-
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR === 'true' ? false : { server }
+      },
       appType: 'spa'
     });
     app.use(vite.middlewares);
@@ -1202,6 +1201,14 @@ async function startServer() {
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`Server running on http://0.0.0.0:${PORT}`);
   });
+
+  db.init()
+    .then((dbStatus) => {
+      console.log(`Database mode: ${dbStatus.storage}`);
+    })
+    .catch((err) => {
+      console.error('Database init warning:', err);
+    });
 }
 
 startServer();

@@ -67,12 +67,23 @@ const hasValidSupabaseUrl = (() => {
   }
 })();
 
+const fetchWithTimeout: typeof fetch = (input, init) => {
+  const timeoutSignal = AbortSignal.timeout(4000);
+  const signal = init?.signal
+    ? AbortSignal.any([init.signal, timeoutSignal])
+    : timeoutSignal;
+  return fetch(input, { ...init, signal });
+};
+
 export const supabase: SupabaseClient | null =
   hasValidSupabaseUrl && supabaseKey
     ? createClient(supabaseUrl, supabaseKey, {
         auth: {
           persistSession: false,
           autoRefreshToken: false
+        },
+        global: {
+          fetch: fetchWithTimeout
         }
       })
     : null;
@@ -148,15 +159,11 @@ memoryUsers.set(ADMIN_PHONE, createDefaultAdminUser());
 let useSupabase: boolean | null = null;
 let lastSupabaseCheckAt = 0;
 let lastFailureLog = '';
+let readyCheckPromise: Promise<boolean> | null = null;
 const SUPABASE_RETRY_INTERVAL_MS = 10_000;
 
-async function isSupabaseReady(): Promise<boolean> {
+async function runSupabaseReadinessCheck(): Promise<boolean> {
   if (!supabase) return false;
-  if (useSupabase === true) return true;
-  if (useSupabase === false && Date.now() - lastSupabaseCheckAt < SUPABASE_RETRY_INTERVAL_MS) {
-    return false;
-  }
-
   lastSupabaseCheckAt = Date.now();
   try {
     const [uRes, oRes, sRes, cRes, dRes] = await Promise.all([
@@ -176,7 +183,7 @@ async function isSupabaseReady(): Promise<boolean> {
     const firstErr = uRes.error || oRes.error || sRes.error || cRes.error || dRes.error;
     if (firstErr) {
       const reason = firstErr.message || 'schema unavailable';
-      const isNetworkFailure = /fetch failed|ECONNREFUSED|ENOTFOUND|ETIMEDOUT/i.test(reason);
+      const isNetworkFailure = /fetch failed|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|aborted|timeout/i.test(reason);
       const isPermissionDenied = firstErr.code === '42501' || /permission denied/i.test(reason);
       const msg = isNetworkFailure
         ? '[DB] Supabase unreachable in this environment; using in-memory storage.'
@@ -204,6 +211,20 @@ async function isSupabaseReady(): Promise<boolean> {
     useSupabase = false;
     return false;
   }
+}
+
+async function isSupabaseReady(): Promise<boolean> {
+  if (!supabase) return false;
+  if (useSupabase === true) return true;
+  if (useSupabase === false && Date.now() - lastSupabaseCheckAt < SUPABASE_RETRY_INTERVAL_MS) {
+    return false;
+  }
+  if (!readyCheckPromise) {
+    readyCheckPromise = runSupabaseReadinessCheck().finally(() => {
+      readyCheckPromise = null;
+    });
+  }
+  return readyCheckPromise;
 }
 
 export async function ensureAdminUser(): Promise<void> {
@@ -265,6 +286,13 @@ export function computeEffectiveUser(raw: StoredUser): User {
 }
 
 export const db = {
+  getStorageMode(): 'supabase' | 'memory' | 'checking' {
+    if (!supabase) return 'memory';
+    if (useSupabase === true) return 'supabase';
+    if (useSupabase === false) return 'memory';
+    return 'checking';
+  },
+
   async init(): Promise<{ storage: 'supabase' | 'memory' }> {
     const ready = await isSupabaseReady();
     return { storage: ready ? 'supabase' : 'memory' };
