@@ -1,9 +1,9 @@
 import express from 'express';
 import { createServer } from 'http';
 import { WebSocketServer, WebSocket } from 'ws';
-import { createServer as createViteServer } from 'vite';
 import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { db, getMadagascarDateString } from './server/db';
@@ -164,19 +164,61 @@ async function postSmsGateway(
     }
   }
 
+  const slotRaw = process.env.SMS_GATEWAY_SLOT?.trim();
+  const payload: Record<string, unknown> = {
+    to: phoneNumber,
+    message
+  };
+  if (slotRaw !== undefined && slotRaw !== '' && /^\d+$/.test(slotRaw)) {
+    payload.slot = parseInt(slotRaw, 10);
+  }
+
   const response = await fetch(targetUrl.toString(), {
     method: 'POST',
     headers,
     signal: AbortSignal.timeout(timeoutMs),
-    body: JSON.stringify({
-      to: phoneNumber,
-      message
-    })
+    body: JSON.stringify(payload)
   });
 
+  const rawText = await response.text().catch(() => '');
+
   if (!response.ok) {
-    const errText = await response.text().catch(() => '');
-    throw new Error(`Erreur passerelle SMS (${response.status}): ${errText || response.statusText}`);
+    throw new Error(`Erreur passerelle SMS (${response.status}): ${rawText || response.statusText}`);
+  }
+
+  // Traccar Cloud (https://www.traccar.org/sms/) returns HTTP 200 even when FCM fails!
+  if (rawText) {
+    try {
+      const parsed = JSON.parse(rawText);
+      const firstErr = parsed?.responses?.find((r: any) => r && r.success === false)?.error;
+      if (
+        (typeof parsed?.failureCount === 'number' && parsed.failureCount > 0) ||
+        parsed?.successCount === 0 ||
+        firstErr
+      ) {
+        const errCode = firstErr?.code || 'unknown';
+        const errMsg = firstErr?.message || rawText;
+        console.error('[SMS Gateway Delivery Failed]', {
+          url: targetUrl.toString(),
+          errCode,
+          errMsg
+        });
+        if (/registration-token-not-registered|invalid-argument/i.test(String(errCode))) {
+          throw new Error(
+            `Jeton Traccar Cloud invalide ou expiré (${errCode}). Ouvrez Traccar SMS Gateway sur Android, copiez le nouveau Cloud API Key et mettez à jour SMS_GATEWAY_API_KEY.`
+          );
+        }
+        throw new Error(`Échec passerelle Traccar (${errCode}): ${errMsg}`);
+      }
+    } catch (jsonErr: any) {
+      if (
+        jsonErr?.message?.startsWith('Jeton Traccar') ||
+        jsonErr?.message?.startsWith('Échec passerelle')
+      ) {
+        throw jsonErr;
+      }
+      // Non-JSON 200 OK from custom SMS gateway -> treat as accepted
+    }
   }
 }
 
@@ -186,19 +228,36 @@ async function sendSmsOtp(phoneNumber: string, code: string): Promise<{ sentViaG
   const smsMessage = `Comptage MCO : votre code de validation est ${code}. Valable 5 minutes.`;
 
   if (gatewayUrl) {
-    const parsed = new URL(gatewayUrl);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-      throw new Error('URL de passerelle SMS invalide');
+    let parsed: URL;
+    try {
+      parsed = new URL(gatewayUrl);
+    } catch {
+      throw new Error('URL de passerelle SMS invalide (SMS_GATEWAY_URL)');
     }
 
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      throw new Error('URL de passerelle SMS invalide (protocole http/https requis)');
+    }
+
+    const isLoopback =
+      parsed.hostname === 'localhost' ||
+      parsed.hostname === '127.0.0.1' ||
+      parsed.hostname === '::1';
     const isPrivate = isPrivateOrLocalHost(parsed.hostname);
+    const hasFcmCloudToken = gatewayApiKey.includes(':APA91b');
+
+    // In cloud production (e.g. Railway), a non-loopback private LAN/hotspot IP cannot be reached:
+    // go straight to Traccar Cloud relay if an FCM Cloud token is present.
+    if (process.env.NODE_ENV === 'production' && isPrivate && !isLoopback && hasFcmCloudToken) {
+      await postSmsGateway(new URL(TRACCAR_CLOUD_SMS_URL), gatewayApiKey, phoneNumber, smsMessage, 10000);
+      return { sentViaGateway: true };
+    }
+
     try {
-      await postSmsGateway(parsed, gatewayApiKey, phoneNumber, smsMessage, isPrivate ? 2500 : 10000);
+      await postSmsGateway(parsed, gatewayApiKey, phoneNumber, smsMessage, isPrivate ? 2000 : 10000);
       return { sentViaGateway: true };
     } catch (primaryErr: any) {
-      // If configured with a private LAN/hotspot IP (e.g. http://172.20.10.4:8082)
-      // from a cloud host and an FCM Traccar cloud token is present, relay via Traccar Cloud.
-      if (isPrivate && gatewayApiKey.includes(':APA91b')) {
+      if (isPrivate && !isLoopback && hasFcmCloudToken) {
         await postSmsGateway(new URL(TRACCAR_CLOUD_SMS_URL), gatewayApiKey, phoneNumber, smsMessage, 10000);
         return { sentViaGateway: true };
       }
@@ -1118,6 +1177,7 @@ async function startServer() {
   console.log(`Database mode: ${dbStatus.storage}`);
 
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa'
@@ -1125,9 +1185,16 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(__dirname, 'dist');
+    const indexHtmlPath = path.join(distPath, 'index.html');
+    app.use('/api/*', (_req, res) => {
+      res.status(404).json({ error: 'Route API introuvable' });
+    });
     app.use(express.static(distPath));
     app.get('*', (_req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+      if (!fs.existsSync(indexHtmlPath)) {
+        return res.status(503).send('Build manquant : exécutez "npm run build" avant de démarrer.');
+      }
+      res.sendFile(indexHtmlPath);
     });
   }
 

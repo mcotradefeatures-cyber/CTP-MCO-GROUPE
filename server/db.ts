@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { v4 as uuidv4 } from 'uuid';
 import {
@@ -11,32 +12,38 @@ import {
 } from '../src/types';
 import { ADMIN_PHONE } from '../src/utils/phone';
 
+const __dbDir = path.dirname(fileURLToPath(import.meta.url));
+const PROJECT_ROOT = path.resolve(__dbDir, '..');
+
 function hydrateEnvFromFiles() {
+  const dirs = Array.from(new Set([process.cwd(), PROJECT_ROOT]));
   const candidates = ['.env.local', '.env', '.env.example'];
-  for (const filename of candidates) {
-    const filePath = path.resolve(process.cwd(), filename);
-    if (!fs.existsSync(filePath)) continue;
-    try {
-      const content = fs.readFileSync(filePath, 'utf8');
-      for (const rawLine of content.split(/\r?\n/)) {
-        const line = rawLine.trim();
-        if (!line || line.startsWith('#')) continue;
-        const eqIdx = line.indexOf('=');
-        if (eqIdx <= 0) continue;
-        const key = line.slice(0, eqIdx).trim();
-        let value = line.slice(eqIdx + 1).trim();
-        if (
-          (value.startsWith('"') && value.endsWith('"')) ||
-          (value.startsWith("'") && value.endsWith("'"))
-        ) {
-          value = value.slice(1, -1);
+  for (const dir of dirs) {
+    for (const filename of candidates) {
+      const filePath = path.resolve(dir, filename);
+      if (!fs.existsSync(filePath)) continue;
+      try {
+        const content = fs.readFileSync(filePath, 'utf8');
+        for (const rawLine of content.split(/\r?\n/)) {
+          const line = rawLine.trim();
+          if (!line || line.startsWith('#')) continue;
+          const eqIdx = line.indexOf('=');
+          if (eqIdx <= 0) continue;
+          const key = line.slice(0, eqIdx).trim();
+          let value = line.slice(eqIdx + 1).trim();
+          if (
+            (value.startsWith('"') && value.endsWith('"')) ||
+            (value.startsWith("'") && value.endsWith("'"))
+          ) {
+            value = value.slice(1, -1);
+          }
+          if (key && value && !process.env[key]) {
+            process.env[key] = value;
+          }
         }
-        if (key && value && !process.env[key]) {
-          process.env[key] = value;
-        }
+      } catch {
+        // ignore unreadable env file
       }
-    } catch {
-      // ignore unreadable env file
     }
   }
 }

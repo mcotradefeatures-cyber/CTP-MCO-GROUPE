@@ -1072,7 +1072,9 @@ const App: React.FC = () => {
                     </div>
                     <div className="flex flex-col items-end">
                       <span className="text-[10px] font-bold uppercase opacity-50">Prix Total</span>
-                      <span className="text-lg font-black text-blue-500">{formatCurrency(unitPrice * globalTotal)}</span>
+                      <span className="text-lg font-black text-blue-500">
+                        {formatCurrency((unitPrice * globalTotal) + (includeBagPrice ? bagPrice * globalTotalBags : 0))}
+                      </span>
                     </div>
                   </div>
                   <div className="flex gap-2">
