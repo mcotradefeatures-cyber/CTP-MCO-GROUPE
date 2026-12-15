@@ -1,0 +1,129 @@
+@import "tailwindcss";
+
+@keyframes ctpDrawStroke {
+  0% {
+    stroke-dashoffset: 640;
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+}
+
+@keyframes ctpSubtleElevate {
+  0% {
+    transform: translateY(10px) scale(0.985);
+  }
+  100% {
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ctpProgressRun {
+  0% {
+    transform: scaleX(0);
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  88% {
+    transform: scaleX(1);
+    opacity: 1;
+  }
+  100% {
+    transform: scaleX(1);
+    opacity: 0;
+  }
+}
+
+@keyframes ctpSubtitleFadeIn {
+  0% {
+    opacity: 0;
+    transform: translateY(6px);
+    letter-spacing: 0.30em;
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+    letter-spacing: 0.24em;
+  }
+}
+
+@keyframes ctpSplashFadeOut {
+  0% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.02);
+  }
+}
+
+@keyframes ctpStandbyBreathe {
+  0%, 100% {
+    opacity: 0.88;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.012);
+  }
+}
+
+#ctp-splash-screen,
+.ctp-font {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* 5.0 secondes au total (fade-out de 4.3s à 5.0s) */
+#ctp-splash-screen.is-playing {
+  animation: ctpSplashFadeOut 0.7s cubic-bezier(0.32, 0.72, 0, 1) 4.3s forwards;
+}
+
+#ctp-splash-screen.is-playing .splash-content,
+#ctp-splash-screen.is-standby .splash-content {
+  animation: ctpSubtleElevate 1.5s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+#ctp-splash-screen.is-standby .splash-logo-wrap {
+  animation: ctpStandbyBreathe 5s ease-in-out 1.8s infinite;
+}
+
+#ctp-splash-screen.is-playing .ctp-stroke,
+#ctp-splash-screen.is-standby .ctp-stroke {
+  stroke-dasharray: 640;
+  stroke-dashoffset: 640;
+  animation: ctpDrawStroke 1.6s cubic-bezier(0.25, 0.1, 0.25, 1) forwards;
+}
+
+#ctp-splash-screen.is-playing .ctp-stroke-t,
+#ctp-splash-screen.is-standby .ctp-stroke-t {
+  animation-delay: 0.18s;
+}
+
+#ctp-splash-screen.is-playing .ctp-stroke-p,
+#ctp-splash-screen.is-standby .ctp-stroke-p {
+  animation-delay: 0.36s;
+}
+
+#ctp-splash-screen.is-playing .progress-fill {
+  animation: ctpProgressRun 4.1s cubic-bezier(0.4, 0, 0.2, 1) 0.15s forwards;
+}
+
+#ctp-splash-screen.is-standby .progress-fill {
+  transform: scaleX(1);
+  opacity: 0.28;
+}
+
+#ctp-splash-screen.is-playing .splash-subtitle,
+#ctp-splash-screen.is-standby .splash-subtitle {
+  animation: ctpSubtitleFadeIn 1s cubic-bezier(0.22, 1, 0.36, 1) 1.4s forwards;
+}
